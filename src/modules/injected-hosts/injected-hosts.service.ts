@@ -42,6 +42,17 @@ const SourceSchema = OptionsSchema.extend({
         .string()
         .regex(/^(https?|socks(4a?|5h?)?):\/\/\S+$/, 'expected http(s):// or socks4/5:// proxy URL')
         .optional(),
+    // Keep only keys whose own name (the part after #) matches this regular expression.
+    remarkRegex: z
+        .string()
+        .refine((pattern) => {
+            try {
+                return !!new RegExp(pattern, 'u');
+            } catch {
+                return false;
+            }
+        }, 'invalid regular expression')
+        .optional(),
     keys: z.array(z.union([z.string(), OptionsSchema.extend({ link: z.string() })])).optional(),
 });
 
@@ -160,10 +171,18 @@ export class InjectedHostsService {
                 };
                 const sourceTemplate = findTemplate(source.xrayJsonTemplate);
 
+                const remarkRegex = source.remarkRegex ? new RegExp(source.remarkRegex, 'u') : null;
+                let filteredByName = 0;
+
                 const hosts: ResolvedProxyConfig[] = [];
                 for (const entry of entries) {
                     const host = parseShareLink(entry.link);
                     if (!host || !isEncrypted(host)) continue;
+                    // Matched against the link's own name, before remark renaming.
+                    if (remarkRegex && !remarkRegex.test(host.finalRemark)) {
+                        filteredByName++;
+                        continue;
+                    }
 
                     host.metadata.tags = entry.tags ?? source.tags ?? [];
                     host.metadata.isHidden = entry.hidden ?? source.hidden ?? false;
@@ -188,9 +207,11 @@ export class InjectedHostsService {
                     hosts.push(host);
                 }
 
-                if (hosts.length < entries.length) {
+                // Keys left out by remarkRegex are intended, not worth a warning.
+                const considered = entries.length - filteredByName;
+                if (hosts.length < considered) {
                     this.logger.warn(
-                        `Source #${index + 1}: skipped ${entries.length - hosts.length} of ${entries.length} unsupported, invalid or unencrypted links`,
+                        `Source #${index + 1}: skipped ${considered - hosts.length} of ${considered} unsupported, invalid or unencrypted links`,
                     );
                 }
 
